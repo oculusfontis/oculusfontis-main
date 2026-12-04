@@ -1,0 +1,188 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>錄音計時器｜O.F.</title>
+<style>
+*{box-sizing:border-box}
+html{color-scheme:dark;background:#101615}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;grid-template-rows:auto 1fr auto;color:#f2f3e9;font-family:Inter,"Microsoft JhengHei",sans-serif}
+header,footer{display:flex;align-items:center;justify-content:space-between;gap:1rem;padding:1.4rem 5vw}
+header{border-bottom:1px solid #36403d}
+h1{font-size:1.05rem;font-weight:600;letter-spacing:.08em;margin:0}
+button{font:inherit;background:transparent;color:inherit;border:1px solid #59655f;border-radius:.7rem;padding:.7rem 1.25rem;cursor:pointer}
+button:hover{border-color:#b5d6bd}
+button:focus-visible{outline:3px solid #b7e1c3;outline-offset:4px}
+main{align-self:center;text-align:center;padding:3vh 1vw}
+#state{color:#bddcc6;font-size:1rem;letter-spacing:.14em}
+#clock{display:block;font:500 min(17vw,36vh)/1.3 "Cascadia Mono",Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:-.055em;margin:1vh auto 4vh}
+.controls{display:flex;justify-content:center;gap:.8rem}
+.modes{display:flex;gap:.4rem;justify-content:center;margin-bottom:2rem}
+.modes button[aria-pressed=true]{background:#284235;border-color:#95ba9d}
+#duration{margin:1.5rem auto}
+#duration input{width:5em;font:inherit;padding:.5rem;background:#19221f;color:inherit;border:1px solid #59655f;border-radius:.45rem}
+#retake{margin:1.5rem auto 0}
+#retake fieldset{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:.65rem;border:0;padding:0}
+#retake legend{margin:0 auto .6rem;color:#bddcc6}
+#retake input{width:5em;font:inherit;padding:.5rem;border:1px solid #59655f;border-radius:.45rem;background:#19221f;color:inherit}
+#toggle{background:#c5e9ca;color:#14251a;border-color:#c5e9ca;min-width:9rem;font-weight:700}
+button:disabled{opacity:.35;cursor:default}
+footer{border-top:1px solid #36403d;color:#adb8b1;font-size:.85rem;justify-content:center}
+</style>
+<header><h1>O.F.　錄音計時器</h1><button id="full">全螢幕</button></header>
+<main>
+  <div class="modes" role="group" aria-label="計時模式"><button id="up" aria-pressed="true">錄音正計時</button><button id="down" aria-pressed="false">倒數計時</button></div>
+  <div id="state" role="status">準備就緒</div>
+  <div id="clock" role="timer" aria-label="已經過的時間">00:00:00</div>
+  <div class="controls"><button id="toggle">開始計時</button><button id="reset" disabled>歸零</button></div>
+  <form id="retake"><fieldset id="position">
+    <legend>補錄起點</legend>
+    <label><input id="minutes" type="number" min="0" max="99999" step="1" placeholder="0" inputmode="numeric"> 分</label>
+    <label><input id="seconds" type="number" min="0" max="59" step="1" placeholder="0" inputmode="numeric"> 秒</label>
+    <button type="submit">從這裡開始</button>
+  </fieldset></form>
+  <form id="duration" hidden>
+    <label><input id="dm" aria-label="倒數分鐘" type="number" min="0" max="99999" step="1" value="5" inputmode="numeric"> 分</label>
+    <label><input id="ds" aria-label="倒數秒數" type="number" min="0" max="59" step="1" value="0" inputmode="numeric"> 秒</label>
+  </form>
+</main>
+<footer>空白鍵　開始／暫停　 ·　 F　全螢幕</footer>
+<script>
+const byId = id => document.getElementById(id);
+const clock = byId('clock'), toggle = byId('toggle'), reset = byId('reset');
+let started = null, elapsed = 0, interval;
+let countdown = false, remaining = null, finished = false, audio, bells = [];
+const duration = byId('duration');
+const preset = () => (Number(byId('dm').value) * 60 + Number(byId('ds').value)) * 1000;
+function silence() {
+  for (const tone of bells) { tone.disconnect(); tone.stop(); }
+  bells = [];
+}
+function scheduleBell(delay) {
+  silence();
+  for (const offset of [0, .65, 1.3]) {
+    const tone = audio.createOscillator(), volume = audio.createGain();
+    const at = audio.currentTime + delay / 1000 + offset;
+    tone.frequency.value = 880;
+    volume.gain.setValueAtTime(.0001, at);
+    volume.gain.exponentialRampToValueAtTime(.20, at + .015);
+    volume.gain.exponentialRampToValueAtTime(.0001, at + .6);
+    tone.connect(volume).connect(audio.destination);
+    tone.onended = () => { tone.disconnect(); volume.disconnect(); };
+    tone.start(at); tone.stop(at + .61);
+    bells.push(tone);
+  }
+}
+function controls() {
+  const running = started !== null;
+  toggle.textContent = running ? '暫停' : countdown ? (finished ? '再倒數一次' : remaining !== null ? '繼續倒數' : '開始倒數') : (elapsed ? '繼續計時' : '開始計時');
+  reset.textContent = countdown ? '重設' : '歸零';
+  reset.disabled = running || (countdown ? remaining === null : !elapsed);
+  byId('position').disabled = running;
+  byId('dm').disabled = byId('ds').disabled = running;
+  byId('up').disabled = byId('down').disabled = running;
+}
+function render() {
+  const delta = started === null ? 0 : performance.now() - started;
+  const seconds = countdown ? Math.max(0, Math.ceil(((remaining ?? preset()) - delta) / 1000)) : Math.floor((elapsed + delta) / 1000);
+  if (countdown && started !== null && seconds === 0) {
+    clearInterval(interval);
+    started = null; remaining = 0; finished = true;
+    byId('state').textContent = '時間到';
+    controls();
+  }
+  clock.textContent = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+    .map(n => String(n).padStart(2, '0')).join(':');
+}
+toggle.onclick = async () => {
+  if (started === null) {
+    if (countdown) {
+      if (!duration.reportValidity()) return;
+      const delay = finished || remaining === null ? preset() : remaining;
+      if (delay <= 0) { byId('state').textContent = '請設定至少 1 秒'; return; }
+      toggle.disabled = true;
+      byId('up').disabled = byId('down').disabled = byId('dm').disabled = byId('ds').disabled = reset.disabled = true;
+      try {
+        audio ??= new AudioContext();
+        await audio.resume();
+        scheduleBell(delay);
+      } catch {
+        silence();
+        byId('state').textContent = '無法啟用鈴聲，請允許此頁播放聲音後再試';
+        controls();
+        return;
+      } finally { toggle.disabled = false; }
+      remaining = delay; finished = false;
+    }
+    started = performance.now();
+    interval = setInterval(render, 100);
+    toggle.textContent = '暫停';
+    byId('state').textContent = countdown ? '倒數中' : '計時中';
+    reset.disabled = true;
+  } else {
+    if (countdown) {
+      render();
+      if (finished) return;
+      remaining = Math.max(0, remaining - (performance.now() - started));
+      silence();
+    } else elapsed += performance.now() - started;
+    started = null;
+    clearInterval(interval);
+    toggle.textContent = '繼續計時';
+    byId('state').textContent = '已暫停';
+    reset.disabled = false;
+  }
+  controls();
+  render();
+};
+byId('retake').onsubmit = event => {
+  event.preventDefault();
+  if (started !== null) return;
+  elapsed = (Number(byId('minutes').value) * 60 + Number(byId('seconds').value)) * 1000;
+  toggle.click();
+  toggle.focus();
+};
+reset.onclick = () => {
+  if (countdown) { remaining = null; finished = false; silence(); }
+  else elapsed = 0;
+  render();
+  reset.disabled = true;
+  toggle.textContent = '開始計時';
+  byId('state').textContent = '準備就緒';
+  controls();
+  toggle.focus();
+};
+function selectMode(down) {
+  silence();
+  countdown = down;
+  duration.hidden = !down;
+  byId('retake').hidden = down;
+  byId('up').setAttribute('aria-pressed', String(!down));
+  byId('down').setAttribute('aria-pressed', String(down));
+  clock.setAttribute('aria-label', down ? '剩餘時間' : '已經過的時間');
+  byId('state').textContent = down && finished ? '時間到' : (down ? remaining !== null : elapsed > 0) ? '已暫停' : '準備就緒';
+  controls(); render(); toggle.focus();
+}
+byId('up').onclick = () => selectMode(false);
+byId('down').onclick = () => selectMode(true);
+duration.oninput = () => { silence(); remaining = null; finished = false; byId('state').textContent = '準備就緒'; controls(); render(); };
+duration.onsubmit = event => { event.preventDefault(); toggle.click(); };
+const full = byId('full');
+full.hidden = !document.fullscreenEnabled;
+full.onclick = async () => {
+  if (document.fullscreenElement) await document.exitFullscreen();
+  else await document.documentElement.requestFullscreen();
+};
+document.addEventListener('fullscreenchange', () => {
+  full.textContent = document.fullscreenElement ? '離開全螢幕' : '全螢幕';
+});
+document.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || event.isComposing) return;
+  if (event.target.closest?.('form,.modes')) return;
+  if (event.code === 'Space') {
+    event.preventDefault();
+    if (!event.repeat) toggle.click();
+  } else if (event.code === 'KeyF' && !event.repeat && !full.hidden) full.click();
+});
+</script>
+</html>
